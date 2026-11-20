@@ -1,0 +1,6 @@
+/.venv/
+/.idea/
+/.kilo/
+**/cmake-build-*/
+.~lock.*#
+.DS_Store
