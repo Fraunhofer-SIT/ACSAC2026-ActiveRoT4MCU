@@ -206,7 +206,7 @@ void SysTick_Handler(void)
 /* For the available peripheral interrupt handler names,                      */
 /* please refer to the startup file (startup_stm32l4xx.s).                    */
 /******************************************************************************/
-extern uint16_t full_frame_size;
+extern volatile uint16_t full_frame_size;
 /**
   * @brief This function handles USART2 global interrupt.
   */
@@ -218,9 +218,7 @@ void USART2_IRQHandler(void)
   HAL_UART_IRQHandler(&huart2);
   /* USER CODE BEGIN USART2_IRQn 1 */
   if (full_frame_size != 0) {
-    uint8_t* data_dummy;
-    size_t size = 0;
-    arot_uart_worker(data_dummy, size);
+    arot_uart_worker(NULL, 0);
   }
   /* USER CODE END USART2_IRQn 1 */
 }
@@ -253,7 +251,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 
 /* USER CODE BEGIN 1 */
 void EXTI15_10_IRQHandler(void) {
-  //HAL_Delay(1);
+  //HAL_Delay(10000);
   //LEDOff();
   //printf("EXTI15_10 Interrupt Handler in App!\n");
   // IRQ Handler not needed as pending IRQ is already removed by ARoT

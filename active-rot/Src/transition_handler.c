@@ -310,27 +310,33 @@ __attribute__((naked))
 void Forwarded_IRQHandler(void)
 {
     __asm volatile(
+        // r0-r3 and r12 are backed up by the exception hardware, r4-r11 are
+        // neither used by this asm nor clobbered by the called C code (calling
+        // convention), so they stay live and reach the app handler context.
+        // Only lr needs saving across the C call; r12 is pushed just for
+        // 8-byte stack alignment.
+        "push {r12, lr}        \n"
 #if defined(MEASURE_INTERRUPT_DELEGATION_CYCLES)
         "ldr r0, =0xE0001004 \n" // r0 = DWT->CYCCNT address
         "ldr r1, [r0] \n" // r1 = DWT->CYCCNT value
         "ldr r0, =isr_cycles_start \n" // r0 = isr_cycles_start address
-        "str r1, [r0] \n" // write r1 to isr_cycles_start   
+        "str r1, [r0] \n" // write r1 to isr_cycles_start
 #endif
         "mrs   r0, psp         \n"  // r0 = PSP of interrupted context
         "mov   r1, lr          \n"  // r1 = EXC_RETURN
-        "push    {r4, lr}      \n" // [sp] = r4 (for 8 byte stack alignment), [sp+4] = original LR (EXC_RETURN)
         "bl    prepare_app_irq \n"
         "cmp   r0, #0xFFFFFFFF \n" // check for return value == 0xFFFFFFFF (not valid)
         "beq   1f              \n"
         "mov   lr, r0          \n"
+        "add   sp, sp, #8      \n" // discard saved r12 and original LR
         "bx    lr              \n"  // does not return to interrupted context, but into app irq thread handler
-        "pop     {r4, lr}      \n" // load original LR
-        "1: bx lr              \n" // uses original LR if returned LR == 0xFFFFFFFF
+        "1: pop {r12, lr}      \n" // restore original LR
+        "bx lr              \n" // uses original LR if returned LR == 0xFFFFFFFF
     );
 }
 
 extern UART_HandleTypeDef huart2;
-extern uint16_t full_frame_size;
+extern volatile uint16_t full_frame_size;
 
 /**
   * @brief This function handles USART2 global interrupt.
@@ -341,18 +347,22 @@ void USART2_IRQHandler(void)
     __asm volatile(
         ".syntax unified                        \n"
 
-        /* Keep 8-byte alignment: push 2 registers */
-        "push    {r4, lr}                       \n" // [sp] = r4, [sp+4] = original LR (EXC_RETURN)
+        /* r0-r3 and r12 are backed up by the exception hardware, r4-r11 are
+           neither used by this asm nor clobbered by the called C code (calling
+           convention), so they stay live and reach the worker context.
+           Only lr needs saving across the C calls; r12 is pushed just for
+           8-byte stack alignment. */
+        "push   {r12, lr}               \n"
 
         /* HAL_UART_IRQHandler(&huart2); */
         "ldr     r0, =huart2                    \n"
         "bl      HAL_UART_IRQHandler            \n" // do not measure this - this is not part of UART screening overhead
 
-        /* Load full_frame_size and check > 0 */
-        "ldr     r4, =full_frame_size           \n" // r3 = &full_frame_size
-        "ldr     r4, [r4]                       \n" // r3 = full_frame_size
-        "cmp     r4, #0                         \n"
-        "beq     1f                             \n" // no full frame -> skip worker
+        /* Load full_frame_size (pending-frame flag) and check != 0 */
+        "ldr     r12, =full_frame_size          \n" // r12 = &full_frame_size
+        "ldr     r12, [r12]                     \n" // r12 = full_frame_size
+        "cmp     r12, #0                        \n"
+        "beq     1f                             \n" // no pending frame -> skip worker
 
 #if defined(MEASURE_UART_SCREENING_CYCLES)
 "ldr r0, =0xE0001004 \n" // r0 = DWT->CYCCNT address
@@ -361,30 +371,36 @@ void USART2_IRQHandler(void)
 "str r1, [r0] \n" // write r1 to isr_cycles_start
 #endif
 
-        /* build_arot_worker_stack_frame(PSP, original_EXC_RETURN, &arot_uart_worker, full_frame_size); */
+        /* build_arot_worker_stack_frame(PSP, original_EXC_RETURN, &arot_uart_worker, NULL, full_frame_size);
+           the worker ignores its arguments and reads its state (pending frame
+           slot and assembly buffer) from uart_handler globals */
         "mrs     r0, psp                        \n" // r0 = PSP of interrupted context
         "ldr     r1, [sp, #4]                   \n" // r1 = saved original LR (EXC_RETURN)
         "ldr     r2, =arot_uart_worker          \n" // r2 = worker entry
-        "movs    r3, #0                         \n" // r3 = 0 (dummy value, not used by arot_uart_worker)
-        // r4 already holds full_frame_size
+        "movs    r3, #0                         \n" // r3 = 0 (data argument, unused by arot_uart_worker)
+        "sub     sp, sp, #8                     \n" // outgoing argument area, keeps SP 8-byte aligned for the call
+        "str     r12, [sp]                      \n" // 5th C argument (size = full_frame_size)
         "bl      build_arot_worker_stack_frame  \n" // r0 = new EXC_RETURN or 0xFFFFFFFF
+        "add     sp, sp, #8                     \n" // discard 5th argument + padding
 
         "cmp     r0, #0xFFFFFFFF                \n" // special value = "do not start worker"
         "beq     1f                             \n"
 
-        /* Use new EXC_RETURN from r0, discard original LR */
-        "add     sp, sp, #8                     \n" // discard {r4, original LR}
+        /* Use new EXC_RETURN from r0: the interrupted context's r4-r11 are
+           still live in the registers and are handed to the worker, whose C
+           code preserves them until its SVC return */
+        "add     sp, sp, #8                     \n" // discard saved r12 and original LR
         "mov     lr, r0                         \n" // lr = new EXC_RETURN
         "bx      lr                             \n" // exception return into worker Thread context
 
         "1:                                      \n"
-        /* No worker: restore original {r4, lr} and return to interrupted context */
-        "pop     {r4, lr}                       \n"
+        /* No worker: restore original LR and return to interrupted context */
+        "pop     {r12, lr}                      \n"
         "bx      lr                             \n"
 
         :
         :
-        : "r0", "r1", "r2", "r3", "r4", "lr", "cc", "memory"
+        : "r0", "r1", "r2", "r3", "r12", "lr", "cc", "memory"
     );
 }
 
@@ -454,6 +470,12 @@ __attribute__((naked))
 void SVC_Handler(void)
 {
     __asm volatile(
+        // r0-r3 and r12 are backed up by the exception hardware, r4-r11 are
+        // neither used by this asm nor clobbered by the called C code (calling
+        // convention), so they stay live and reach the resumed context.
+        // Only lr needs saving across the C calls; r12 is pushed just for
+        // 8-byte stack alignment.
+        "push {r12, lr} \n"
 #if defined(MEASURE_SERVICE_CALL_CYCLES)
         "ldr r0, =isr_cycles_start \n" // r0 = isr_cycles_start address
         "ldr r1, [r0] \n"
@@ -508,7 +530,8 @@ void SVC_Handler(void)
 #endif
 
         "b    5f                     \n"
-        "3: bl   unstack_arot_worker \n" // r0 contains  pointer to stacked frame
+
+        "3: bl   unstack_arot_worker \n" // r0 contains pointer to stacked frame
 #if defined(MEASURE_UART_SCREENING_CYCLES) || defined(MEASURE_SERVICE_CALL_CYCLES)
         // write cycles count
         "push {r0} \n"
@@ -538,31 +561,34 @@ void SVC_Handler(void)
 #endif
         "b    5f                       \n"
 
+        /* build_arot_worker_stack_frame(PSP, original_EXC_RETURN, &send_usart2, data, size); */
+        "4: ldr  r3, [r0]                   \n" // r3 = data
+        "ldr  r12, [r0, #4]                 \n" // r12 = size
+        "sub  sp, sp, #8                    \n" // outgoing argument area, keeps SP 8-byte aligned for the call
+        "str  r12, [sp]                     \n" // 5th C argument (size)
+        "mrs  r0, psp                       \n" // r0 = PSP of interrupted context
+        "mov  r1, lr                        \n" // r1 = original EXC_RETURN
+        "ldr  r2, =send_usart2              \n" // r2 = worker entry
+        "bl   build_arot_worker_stack_frame \n" // r0 = new EXC_RETURN or 0xFFFFFFFF
+        "add  sp, sp, #8                    \n" // discard 5th argument + padding
 
-        /* build_arot_worker_stack_frame(PSP, original_EXC_RETURN, &arot_uart_worker, full_frame_size); */
-        "4: ldr r3, [r0]                    \n" // r3 = data
-        "ldr r4, [r0, #4]                       \n" // r4 = size
-        "push {r4}                              \n" // save size on stack
-        "mrs  r0, psp                           \n" // r0 = PSP of interrupted context
-        "mov     r1, lr                         \n" // r1 = LR (EXC_RETURN)
-        "ldr     r2, =send_usart2               \n" // r2 = worker entry
-        "bl      build_arot_worker_stack_frame  \n" // r0 = new EXC_RETURN or 0xFFFFFFFF
-        "add sp, sp, #4                         \n" // delete size / r4 from stack
+        "cmp  r0, #0xFFFFFFFF               \n" // special value = "do not start worker"
+        "bne  5f                            \n"
+        "pop  {r12, lr}                     \n" // not started: restore original LR
+        "bx   lr                            \n" // return with original EXC_RETURN
 
-        "cmp     r0, #0xFFFFFFFF                \n" // special value = "do not start worker
-        "bne     5f                             \n" // jump to lr = r0 if r0 does not contain special value
-        "bx      lr                             \n" // jump back
+        /* Resume another context (unstacked previous context or new worker):
+           the interrupted context's r4-r11 are still live in the registers
+           (untouched by this asm, preserved by the called C code), so the
+           exception return resumes it with them intact. */
+        "5: add  sp, sp, #8                 \n" // discard saved r12 and original LR
+        "mov  lr, r0                        \n" // lr = EXC_RETURN of the context to resume
+        "bx   lr                            \n" // exception return into that context
 
-        /* Use new EXC_RETURN from r0, discard original LR */
-        "5: mov     lr, r0                         \n" // lr = new EXC_RETURN
-        "bx      lr                             \n" // exception return into other context
-
-        //"4: bl send_usart2 \n"
-        //"b    5f  \n"
-        "1: b    .                      \n"  // unknown SVC -> trap
+        "1: b    .                          \n"  // unknown SVC -> trap
         :
         : "I"(SVC_APP_IRQ_RETURN), "I"(SVC_AROT_WORK_DONE), "I" (SVC_WRITE_USART2)
-        : "r0", "r1", "r2", "memory"
+        : "r0", "r1", "r2", "r3", "r12", "lr", "memory"
     );
 }
 
@@ -687,7 +713,14 @@ uint32_t unstack_arot_worker(uint32_t *frame)
         frame[3] = 0;
         frame[4] = 0;
         frame[5] = 0;                            // LR in Thread (optional)
-        frame[6] = (uint32_t)&update_idle_loop;      // PC: start executing fw_idle_loop
+        if (full_frame_size != 0) {
+            // A frame was completed while this worker was finishing: run the
+            // worker again so it is processed now instead of being left
+            // pending until the next interrupt (there may not be one).
+            frame[6] = (uint32_t)&arot_uart_worker;
+        } else {
+            frame[6] = (uint32_t)&update_idle_loop;      // PC: start executing fw_idle_loop
+        }
         frame[7] |= 0x01000000u;                 // ensure T-bit set
 
         return 0xFFFFFFFDu;
@@ -737,7 +770,7 @@ void SysTick_Handler_with_AppIRQTimeout(void)
         if (cur->tick_used >= cur->tick_budget) {
             unstack_app_irq(true);
 #ifndef MEASURE_TICK_CYCLES
-            uart_transmit_cobs_string("App IRQ timeoutet!\n");
+            uart_transmit_cobs_string("App IRQ timeouted\n");
 #endif
             // After this, exception return from SysTick will resume the previous context
             // (outer app IRQ or main thread), not the aborted handler.

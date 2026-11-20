@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <signal.h>
 #include <stdbool.h>
+#include <string.h>
 #include <time.h>
 #include <sys/time.h>
 #include <sys/times.h>
@@ -128,6 +129,10 @@ __attribute__((used))  int _write(int file, char *data, int len) {
 
 	// return # of bytes written - as best we can tell
 	//return (status == HAL_OK ? len : 0);
+
+	uint8_t buffer[256];
+	memcpy(buffer, data, len);
+
 	return (UART2_Send(data, len) == 1 ? len : 0);
 #else
 	if ((file != STDOUT_FILENO) && (file != STDERR_FILENO)) {

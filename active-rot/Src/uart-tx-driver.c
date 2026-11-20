@@ -12,6 +12,7 @@
 #include "config/eval-config.h"
 #include "transition_handler.h"
 #include "config/addresses/conf-addr.h"
+//#include "uart_handler.h"
 
 extern UART_HandleTypeDef huart2;
 
@@ -32,8 +33,10 @@ bool send_usart2(uint8_t* data, uint16_t size) {
 #endif
 
     // verify that data is in unprivileged memory (App may pass a pointer to privileged memory here)
-    if ((uint32_t) data < APP_RAM_START || (uint32_t) data + size >= APP_RAM_END || size > 128) {
-        return 0;
+    if (!(((uint32_t) data >= APP_RAM_START && (uint32_t) data + size <= APP_RAM_END) ||
+        ((uint32_t) data >= APP_CODE_START && (uint32_t) data + size <= APP_CODE_END))
+        || size >= 128) {
+        goto exit;
     }
 
 #define MSG_DATA_DEBUG   0x20
@@ -47,12 +50,13 @@ bool send_usart2(uint8_t* data, uint16_t size) {
     buffer[cobs_size] = 0;
     cobs_size++; // for 0 byte
 
-    //printf("Test \n");
+    //uart_transmit_cobs_string("Test \n");
     UART2_Write_Privileged_Blocking(buffer, cobs_size);
 #if defined(MEASURE_SERVICE_CALL_CYCLES)
     isr_cycles_task_end = DWT->CYCCNT;
 #endif
 
+    exit:
     // when done, return to previous context (app main or app IRQ)
     __asm volatile("svc %0\n b .\n" :: "I"(SVC_AROT_WORK_DONE) : "memory");
     while (1) {}

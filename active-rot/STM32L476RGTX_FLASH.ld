@@ -43,7 +43,7 @@ ENTRY(Reset_Handler)
 /* Highest address of the user mode stack */
 _estack = ORIGIN(ACTIVE_ROT_RAM_SECURE) + LENGTH(ACTIVE_ROT_RAM_SECURE); /* end of "RAM" Ram type memory */
 
-_Min_Heap_Size = 0x0; /* required amount of heap */
+_Min_Heap_Size = 0x000; /* required amount of heap */
 _Min_Stack_Size = 0x400; /* required amount of stack */
 
 /* Memories definition */
@@ -197,7 +197,7 @@ _sram_code_load = LOADADDR(.ram_code);
 .app_irq_stack (NOLOAD) : ALIGN(8)
 {
     _app_irq_stack_start = .;
-    . += 256;                 /* 1 KB stack for the IRQ thread; adjust as needed */
+    . += 256;                 /* 256 B stack for the IRQ thread; adjust as needed */
     _app_irq_stack_end = .;
 } > ACTIVE_ROT_RAM_SHARED
 

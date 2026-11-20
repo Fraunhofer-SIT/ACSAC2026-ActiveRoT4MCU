@@ -21,8 +21,9 @@
 #include "main.h"
 
 #include <stdbool.h>
-#include <stdio.h>
+#include <stdint.h>
 
+#include "../Inc/uart_handler.h"
 #include "config/addresses/conf-addr.h"
 #include "config/addresses/chip.h"
 #include "config/eval-config.h"
@@ -76,6 +77,14 @@ static void MX_LPTIM1_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+// Print a string via the privileged ARoT UART worker (SVC 2 = SVC_WRITE_USART2).
+// The ARoT copies the string out of app memory before transmitting it.
+static void debug_print(const char *msg)
+{
+  register uint32_t r0 __asm("r0") = (uint32_t)msg;
+  register uint32_t r1 __asm("r1") = 0;
+  __asm volatile("svc 2" : : "r"(r0), "r"(r1) : "memory");
+}
 
 void SystemInit(void)
 {
@@ -122,7 +131,7 @@ int main(void)
   //MX_LPTIM1_Init();
   /* USER CODE BEGIN 2 */
 #endif
-  printf("Entered App!\n");
+  debug_print("Entered App!\n");
   //printf("VTOR Value: 0x%08x.\n", SCB->VTOR);
 
   //BSP_LED_Init(LED2);
@@ -139,7 +148,7 @@ int main(void)
   while (1) {
     /* USER CODE END WHILE */
     HAL_Delay(2000);
-    printf("Main Loop!\n");
+    debug_print("Main Loop!\n");
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */

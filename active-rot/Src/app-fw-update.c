@@ -159,8 +159,6 @@ static void write_u32_le(uint8_t *p, uint32_t v)
 // Message handlers
 // -----------------------------------------------------------------------------
 
-extern uint16_t full_frame_size;
-
 static void handle_cmd_update(const uint8_t *payload, size_t payload_len)
 {
     if (payload_len != 8 + 4) {

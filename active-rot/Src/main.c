@@ -229,6 +229,7 @@ int main(void)
   /* USER CODE BEGIN 2 */
   SCB->VTOR = ACTIVE_ROT_CODE_START;
   //HAL_InitTick(TICK_INT_PRIORITY);
+  uart_transmit_cobs_string("ARoT setup.\n");
   MPU_setup();
   SCB->SHCSR |= SCB_SHCSR_MEMFAULTENA_Msk;
   BSP_LED_Init(LED2);
